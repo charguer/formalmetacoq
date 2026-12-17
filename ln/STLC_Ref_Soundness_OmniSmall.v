@@ -40,10 +40,12 @@ CoInductive omnismall : conf -> (conf->Prop) -> Prop :=
       P (trm_unit, mu & l ~ t2) ->
       omnismall (trm_set (trm_loc l) t2, mu) P
   | omnismall_rand : forall mu n P,
+      sto_ok mu ->
       (forall m, 0 <= m < max n 1 -> P ((trm_int m), mu)) ->
       omnismall (trm_rand (trm_int n), mu) P
 
   | omnismall_app_1 : forall mu t1 t2 P1 P,
+      term t2 ->
       omnismall (t1, mu) P1 ->
       (forall t1' mu', P1 (t1',mu') -> P (trm_app t1' t2, mu')) ->
       omnismall (trm_app t1 t2, mu) P
@@ -62,6 +64,7 @@ CoInductive omnismall : conf -> (conf->Prop) -> Prop :=
       omnismall (trm_get t1, mu) P
   | omnismall_set_1 : forall mu t1 t2 P1 P,
       omnismall (t1, mu) P1 ->
+      term t2 ->
       (forall t1' mu', P1 (t1',mu') -> P (trm_set t1' t2, mu')) ->
       omnismall (trm_set t1 t2, mu) P
   | omnismall_set_2 : forall mu t1 t2 P1 P,
@@ -76,13 +79,109 @@ CoInductive omnismall : conf -> (conf->Prop) -> Prop :=
 
 (** The definition above may be considered as the reference semantics,
     in replacement of the standard small-step judgment [c --> c'].
-    The folder '/omni' of this repository contains a proof of the
-    following equivalence between small-step and omni-small-step. *)
+    We next prove the equivalence between small-step and omni-small-step.
+    The premises [term t2] in [omnismall_app_1] and [omnismall_set_1], and
+    [sto_ok mu] in [omnismall_rand], mirror those of [red_app_1], [red_set_1]
+    and [red_rand]; without them, [(trm_app (trm_rand (trm_int 0)) (trm_bvar 0), empty)]
+    satisfies [omnismall] but admits no reduction step. *)
 
-Parameter omnismall_equiv_red : forall c P,
+Lemma red_value_inv : forall t mu c',
+  value t ->
+  (t,mu) --> c' ->
+  False.
+Proof using. introv Hv R. inverts Hv; inverts R. Qed.
+
+Lemma omnismall_of_red : forall c c' P,
+  c --> c' ->
+  (forall c'', c --> c'' -> P c'') ->
+  omnismall c P.
+Proof using.
+  introv R. gen P. induction R; introv HP.
+  { applys* omnismall_beta. }
+  { applys* omnismall_ref. }
+  { applys* omnismall_get. }
+  { applys* omnismall_set. }
+  { eapply omnismall_app_1 with (P1 := fun c => (t1,mu) --> c); eauto. }
+  { eapply omnismall_app_2 with (P1 := fun c => (t2,mu) --> c); eauto. }
+  { eapply omnismall_ref_1 with (P1 := fun c => (t1,mu) --> c); eauto. }
+  { eapply omnismall_get_1 with (P1 := fun c => (t1,mu) --> c); eauto. }
+  { eapply omnismall_set_1 with (P1 := fun c => (t1,mu) --> c); eauto. }
+  { eapply omnismall_set_2 with (P1 := fun c => (t2,mu) --> c); eauto. }
+  { applys* omnismall_rand. intros m' Hm'. applys HP. applys* red_rand.
+    unfold max in *. repeat case_if; nat_math. }
+  { eapply omnismall_rand_1 with (P1 := fun c => (t1,mu) --> c); eauto. }
+Qed.
+
+Ltac red_absurd := (* a reduction from a value is absurd *)
+  match goal with
+  | Hv: value ?t, R: (?t,_) --> _ |- _ => false (red_value_inv Hv R)
+  | R: (trm_abs _,_) --> _ |- _ => inverts R
+  | R: (trm_loc _,_) --> _ |- _ => inverts R
+  | R: (trm_int _,_) --> _ |- _ => inverts R
+  end.
+
+Lemma red_of_omnismall : forall t mu P,
+  omnismall (t,mu) P ->
+     (exists c', (t,mu) --> c')
+  /\ (forall c', (t,mu) --> c' -> P c').
+Proof using.
+  intros t. induction t; introv M; inverts M as.
+  { introv Hmu Ht1 Hv2 HP. split.
+    { solve [eexists; econstructor; eauto]. }
+    { introv R. inverts R; try red_absurd. auto. } }
+  { introv Ht2 M1 HK. forwards ((c1&R1)&F1): IHt1 M1. destruct c1 as (t1'&mu').
+    split.
+    { solve [eexists; econstructor; eauto]. }
+    { introv R. inverts R; try red_absurd. eauto. } }
+  { introv Hv1 M2 HK. forwards ((c2&R2)&F2): IHt2 M2. destruct c2 as (t2'&mu').
+    split.
+    { solve [eexists; econstructor; eauto]. }
+    { introv R. inverts R; try red_absurd. eauto. } }
+  { introv Hmu Hv HP. lets (l&Hl): var_fresh (dom mu). split.
+    { exists (trm_loc l, mu & l ~ t). constructors*. }
+    { introv R. inverts R; try red_absurd. auto. } }
+  { introv M1 HK. forwards ((c1&R1)&F1): IHt M1. destruct c1 as (t1'&mu').
+    split.
+    { solve [eexists; econstructor; eauto]. }
+    { introv R. inverts R; try red_absurd. eauto. } }
+  { introv Hmu Hb HP. split.
+    { solve [eexists; econstructor; eauto]. }
+    { introv R. inverts R as Hmu' Hb'; try red_absurd.
+      rewrites* (>> binds_functional Hb' Hb). } }
+  { introv M1 HK. forwards ((c1&R1)&F1): IHt M1. destruct c1 as (t1'&mu').
+    split.
+    { solve [eexists; econstructor; eauto]. }
+    { introv R. inverts R; try red_absurd. eauto. } }
+  { introv Hmu Hv2 HP. split.
+    { solve [eexists; econstructor; eauto]. }
+    { introv R. inverts R; try red_absurd. auto. } }
+  { introv M1 Ht2 HK. forwards ((c1&R1)&F1): IHt1 M1. destruct c1 as (t1'&mu').
+    split.
+    { solve [eexists; econstructor; eauto]. }
+    { introv R. inverts R; try red_absurd. eauto. } }
+  { introv Hv1 M2 HK. forwards ((c2&R2)&F2): IHt2 M2. destruct c2 as (t2'&mu').
+    split.
+    { solve [eexists; econstructor; eauto]. }
+    { introv R. inverts R; try red_absurd. eauto. } }
+  { introv Hmu HP. split.
+    { exists (trm_int 0, mu). constructors*. unfold max. case_if; nat_math. }
+    { introv R. inverts R as Hmu' Hm; try red_absurd. applys HP.
+      unfold max in *. repeat case_if; nat_math. } }
+  { introv M1 HK. forwards ((c1&R1)&F1): IHt M1. destruct c1 as (t1'&mu').
+    split.
+    { solve [eexists; econstructor; eauto]. }
+    { introv R. inverts R; try red_absurd. eauto. } }
+Qed.
+
+Lemma omnismall_equiv_red : forall c P,
   omnismall c P <->
     (   (exists c', c --> c')
      /\ (forall c', c --> c' -> P c')).
+Proof using.
+  intros (t,mu) P. split.
+  { applys red_of_omnismall. }
+  { intros ((c'&R)&HP). applys* omnismall_of_red. }
+Qed.
 
 
 (* ********************************************************************** *)
